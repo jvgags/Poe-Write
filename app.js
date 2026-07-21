@@ -1629,7 +1629,7 @@ function updateDocumentsList() {
     folders.filter(f => f.projectId === currentProjectId)
            .forEach((f, i) => { if (f.order === undefined) f.order = i; });
 
-    container.innerHTML = renderFolderLevel(null, 0);
+    container.innerHTML = renderMixedFolderLevel(null, 0);
     updateMasterToggleState();
 }
 
@@ -1658,14 +1658,13 @@ function renderFolderLevel(parentId, depth) {
         html += `
         <div class="folder-row"
              data-folder-id="${folder.id}"
-             draggable="true"
-             ondragstart="handleFolderDragStart(event, ${folder.id})"
              ondragover="handleTreeDragOver(event)"
              ondrop="handleTreeDrop(event)"
-             ondragend="handleTreeDragEnd(event)"
              oncontextmenu="showFolderContextMenu(event, ${folder.id})"
              style="padding-left: ${indent + 4}px">
             <div class="folder-row-inner">
+                <div class="folder-drag-handle" title="Drag to reorder or move"
+                     onpointerdown="handleTreePointerDown(event, 'folder', ${folder.id})">[::]</div>
                 <button class="folder-collapse-btn" onclick="toggleFolderCollapse(${folder.id})" title="${collapsed ? 'Expand' : 'Collapse'}">
                     ${collapsed ? '▶' : '▼'}
                 </button>
@@ -1692,14 +1691,10 @@ function renderFolderLevel(parentId, depth) {
         const isActive = doc.id === currentDocumentId;
         html += `
         <div class="document-card ${doc.enabled ? 'enabled' : 'disabled'} ${isActive ? 'active-doc' : ''}"
-             draggable="true"
              data-doc-id="${doc.id}"
              data-folder-id="${doc.folderId || ''}"
-             ondragstart="handleDocDragStart(event, ${doc.id})"
-             ondragover="handleTreeDragOver(event)"
-             ondrop="handleTreeDrop(event)"
-             ondragend="handleTreeDragEnd(event)"
-             onclick="openDocumentInEditor(${doc.id})"
+             onpointerdown="handleTreePointerDown(event, 'document', ${doc.id})"
+             onclick="handleDocumentClick(event, ${doc.id})"
              oncontextmenu="showDocContextMenu(event, ${doc.id})"
              style="padding-left: ${indent + 8}px; margin-left: 0;">
             <div class="document-row">
@@ -1714,11 +1709,120 @@ function renderFolderLevel(parentId, depth) {
     });
 
     // Drop zone for empty folder / end of list at this level (only at top level for ungrouped)
-    if (parentId === null) {
-        html += `<div class="doc-list-end-drop"
-                      ondragover="handleFolderDropZoneOver(event)"
-                      ondrop="handleFolderDropZoneDrop(event, null)"></div>`;
-    }
+    const levelParentArg = parentId === null ? 'null' : parentId;
+    html += `<div class="doc-list-end-drop level-end-drop"
+                  data-parent-id="${parentId === null ? '' : parentId}"
+                  ondragover="handleFolderDropZoneOver(event)"
+                  ondrop="handleFolderDropZoneDrop(event, ${levelParentArg})">
+                  <span>Drop here to move to bottom</span>
+              </div>`;
+
+    return html;
+}
+
+function getMixedLevelItems(parentId, projectId = currentProjectId, excludeId = null) {
+    const items = [
+        ...folders
+            .filter(folder => folder.projectId === projectId && (folder.parentId || null) === parentId)
+            .map(folder => ({ type: 'folder', id: folder.id, item: folder })),
+        ...documents
+            .filter(doc => doc.projectId === projectId && (doc.folderId || null) === parentId)
+            .map(doc => ({ type: 'document', id: doc.id, item: doc }))
+    ].filter(entry => entry.id !== excludeId);
+
+    return items.sort((a, b) => {
+        const orderDiff = (a.item.order || 0) - (b.item.order || 0);
+        if (orderDiff !== 0) return orderDiff;
+        if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
+        return a.id - b.id;
+    });
+}
+
+function normalizeMixedLevelOrders(parentId, projectId = currentProjectId) {
+    getMixedLevelItems(parentId, projectId).forEach((entry, index) => {
+        entry.item.order = index;
+    });
+}
+
+function renderMixedFolderLevel(parentId, depth) {
+    const indent = depth * 14;
+    let html = '';
+    const levelItems = getMixedLevelItems(parentId);
+    const levelParentArg = parentId === null ? 'null' : parentId;
+
+    html += `<div class="doc-list-end-drop level-start-drop"
+                  data-parent-id="${parentId === null ? '' : parentId}"
+                  data-position="start"
+                  onpointerover="this.classList.add('drop-zone-active')">
+              </div>`;
+
+    levelItems.forEach(entry => {
+        if (entry.type === 'folder') {
+            const folder = entry.item;
+            const collapsed = folder.collapsed || false;
+            const childDocs = documents.filter(doc => doc.projectId === currentProjectId && (doc.folderId || null) === folder.id);
+            const childFolders = folders.filter(child => child.projectId === currentProjectId && (child.parentId || null) === folder.id);
+            const hasChildren = childDocs.length > 0 || childFolders.length > 0;
+
+            html += `
+        <div class="folder-row"
+             data-folder-id="${folder.id}"
+             ondragover="handleTreeDragOver(event)"
+             ondrop="handleTreeDrop(event)"
+             oncontextmenu="showFolderContextMenu(event, ${folder.id})"
+             style="padding-left: ${indent + 4}px">
+            <div class="folder-row-inner">
+                <div class="folder-drag-handle" title="Drag to reorder or move"
+                     onpointerdown="handleTreePointerDown(event, 'folder', ${folder.id})">[::]</div>
+                <button class="folder-collapse-btn" onclick="toggleFolderCollapse(${folder.id})" title="${collapsed ? 'Expand' : 'Collapse'}">
+                    ${collapsed ? '&#9654;' : '&#9660;'}
+                </button>
+                <span class="folder-icon">&#128193;</span>
+                <span class="folder-name" ondblclick="startFolderRename(${folder.id})" title="Double-click to rename">${escapeHtml(folder.name)}</span>
+                <div class="folder-actions">
+                    <button class="icon-btn" onclick="event.stopPropagation(); openNewDocumentInFolder(${folder.id})" title="New document here">&#10133;</button>
+                </div>
+            </div>
+            <div class="folder-drop-zone ${collapsed ? 'hidden' : ''}"
+                 data-folder-id="${folder.id}"
+                 ondragover="handleFolderDropZoneOver(event)"
+                 ondrop="handleFolderDropZoneDrop(event, ${folder.id})">
+            </div>
+        </div>`;
+
+            if (!collapsed && hasChildren) {
+                html += renderMixedFolderLevel(folder.id, depth + 1);
+            }
+            return;
+        }
+
+        const doc = entry.item;
+        const isActive = doc.id === currentDocumentId;
+        html += `
+        <div class="document-card ${doc.enabled ? 'enabled' : 'disabled'} ${isActive ? 'active-doc' : ''}"
+             data-doc-id="${doc.id}"
+             data-folder-id="${doc.folderId || ''}"
+             onpointerdown="handleTreePointerDown(event, 'document', ${doc.id})"
+             onclick="handleDocumentClick(event, ${doc.id})"
+             oncontextmenu="showDocContextMenu(event, ${doc.id})"
+             style="padding-left: ${indent + 8}px; margin-left: 0;">
+            <div class="document-row">
+                <span class="doc-type-icon">${getTypeIcon(doc.type)}</span>
+                <span class="document-row-title" title="${escapeHtml(doc.title)}">${escapeHtml(doc.title)}</span>
+                <label class="toggle-container doc-row-toggle" onclick="event.stopPropagation();" title="${doc.enabled ? 'Enabled' : 'Disabled'}">
+                    <input type="checkbox" ${doc.enabled ? 'checked' : ''} onchange="toggleDocument(${doc.id})">
+                    <span class="toggle-slider"></span>
+                </label>
+            </div>
+        </div>`;
+    });
+
+    html += `<div class="doc-list-end-drop level-end-drop"
+                  data-parent-id="${parentId === null ? '' : parentId}"
+                  ondragover="handleFolderDropZoneOver(event)"
+                  ondrop="handleFolderDropZoneDrop(event, ${levelParentArg})">
+                  <span>Drop here to move to bottom</span>
+              </div>`;
 
     return html;
 }
@@ -1986,6 +2090,421 @@ function handleDocDragStart(event, docId) {
     event.dataTransfer.setData('text/plain', String(docId));
 }
 
+let _folderPointerDrag = null;
+
+function clearFolderDropIndicators() {
+    document.querySelectorAll('.folder-row, .document-card').forEach(el => {
+        el.style.borderTop = '';
+        el.style.borderBottom = '';
+    });
+    document.querySelectorAll('.folder-drop-zone, .doc-list-end-drop').forEach(el => {
+        el.classList.remove('drop-zone-active');
+    });
+}
+
+function normalizeFolderOrders(projectId = currentProjectId) {
+    const siblingGroups = new Map();
+
+    folders
+        .filter(folder => folder.projectId === projectId)
+        .forEach(folder => {
+            const key = folder.parentId || null;
+            if (!siblingGroups.has(key)) siblingGroups.set(key, []);
+            siblingGroups.get(key).push(folder);
+        });
+
+    siblingGroups.forEach(group => {
+        group.sort((a, b) => (a.order || 0) - (b.order || 0));
+        group.forEach((folder, index) => { folder.order = index; });
+    });
+}
+
+function moveFolderByDrop(folderId, targetId, targetType, mode, insertAfter = false) {
+    const draggedFolder = folders.find(folder => folder.id === folderId);
+    if (!draggedFolder) return false;
+
+    const oldParentId = draggedFolder.parentId || null;
+    const targetFolderId = targetType === 'folder' ? targetId : null;
+    const targetFolder = targetType === 'folder'
+        ? folders.find(folder => folder.id === targetId)
+        : null;
+    const targetDocument = targetType === 'document'
+        ? documents.find(doc => doc.id === targetId)
+        : null;
+
+    if (targetId !== null && targetId === folderId) return false;
+    if (targetFolder && isFolderDescendant(targetFolder.id, folderId)) {
+        showToast("Can't move a folder into its own subfolder");
+        return false;
+    }
+
+    const newParentId = mode === 'child'
+        ? targetFolderId
+        : targetFolder
+            ? targetFolder.parentId || null
+            : targetDocument
+                ? targetDocument.folderId || null
+                : null;
+
+    const siblings = getMixedLevelItems(newParentId, currentProjectId, folderId);
+
+    draggedFolder.parentId = newParentId;
+
+    if (mode === 'child' || targetId === null) {
+        draggedFolder.order = siblings.length;
+    } else {
+        const targetIndex = siblings.findIndex(entry => entry.type === targetType && entry.id === targetId);
+        if (targetIndex === -1) return false;
+        const insertIndex = insertAfter ? targetIndex + 1 : targetIndex;
+        siblings.splice(insertIndex, 0, { type: 'folder', id: folderId, item: draggedFolder });
+        siblings.forEach((entry, index) => { entry.item.order = index; });
+    }
+
+    normalizeMixedLevelOrders(oldParentId);
+    normalizeMixedLevelOrders(newParentId);
+    autoSave();
+    updateDocumentsList();
+    return true;
+}
+
+function handleFolderPointerDown(event, folderId) {
+    if (event.button !== undefined && event.button !== 0) return;
+
+    const row = event.currentTarget.closest('.folder-row');
+    if (!row) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    _folderPointerDrag = {
+        folderId,
+        pointerId: event.pointerId,
+        row,
+        startX: event.clientX,
+        startY: event.clientY,
+        active: false,
+        dropTarget: null
+    };
+
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch (e) { /* no-op */ }
+    document.addEventListener('pointermove', handleFolderPointerMove, { passive: false });
+    document.addEventListener('pointerup', handleFolderPointerUp, { passive: false });
+    document.addEventListener('pointercancel', handleFolderPointerUp, { passive: false });
+}
+
+function handleFolderPointerMove(event) {
+    const drag = _folderPointerDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+
+    const distance = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
+    if (!drag.active && distance < 5) return;
+
+    event.preventDefault();
+
+    if (!drag.active) {
+        drag.active = true;
+        drag.row.classList.add('folder-pointer-dragging');
+        document.body.classList.add('folder-pointer-dragging');
+    }
+
+    clearFolderDropIndicators();
+
+    const element = document.elementFromPoint(event.clientX, event.clientY);
+    const dropZone = element && element.closest('.folder-drop-zone, .doc-list-end-drop');
+    const targetRow = element && element.closest('.folder-row');
+
+    if (dropZone) {
+        const targetFolderId = dropZone.dataset.folderId
+            ? parseInt(dropZone.dataset.folderId)
+            : null;
+        if (targetFolderId !== drag.folderId) {
+            dropZone.classList.add('drop-zone-active');
+            drag.dropTarget = targetFolderId === null
+                ? { targetId: null, targetType: null, mode: 'sibling', insertAfter: true }
+                : { targetId: targetFolderId, targetType: 'folder', mode: 'child', insertAfter: false };
+        } else {
+            drag.dropTarget = null;
+        }
+        return;
+    }
+
+    const targetCard = element && element.closest('.document-card');
+    if (!targetRow && !targetCard) {
+        drag.dropTarget = null;
+        return;
+    }
+
+    if (targetCard) {
+        const targetDocId = parseInt(targetCard.dataset.docId);
+        const rect = targetCard.getBoundingClientRect();
+        const insertAfter = event.clientY >= rect.top + rect.height / 2;
+        targetCard.style.borderTop = insertAfter ? '' : '3px solid var(--accent-primary)';
+        targetCard.style.borderBottom = insertAfter ? '3px solid var(--accent-primary)' : '';
+        drag.dropTarget = { targetId: targetDocId, targetType: 'document', mode: 'sibling', insertAfter };
+        return;
+    }
+
+    const targetFolderId = parseInt(targetRow.dataset.folderId);
+    if (targetFolderId === drag.folderId) {
+        drag.dropTarget = null;
+        return;
+    }
+
+    const rect = targetRow.getBoundingClientRect();
+    const midpoint = rect.top + rect.height / 2;
+    const centerBand = Math.max(10, rect.height * 0.2);
+
+    if (Math.abs(event.clientY - midpoint) <= centerBand) {
+        targetRow.style.borderBottom = '3px solid var(--accent-primary)';
+        drag.dropTarget = { targetId: targetFolderId, targetType: 'folder', mode: 'child', insertAfter: false };
+    } else {
+        const insertAfter = event.clientY > midpoint;
+        targetRow.style.borderTop = insertAfter ? '' : '3px solid var(--accent-primary)';
+        targetRow.style.borderBottom = insertAfter ? '3px solid var(--accent-primary)' : '';
+        drag.dropTarget = { targetId: targetFolderId, targetType: 'folder', mode: 'sibling', insertAfter };
+    }
+}
+
+function handleFolderPointerUp(event) {
+    const drag = _folderPointerDrag;
+    if (!drag || (event.pointerId !== undefined && event.pointerId !== drag.pointerId)) return;
+
+    event.preventDefault();
+    const dropTarget = drag.active ? drag.dropTarget : null;
+    const shouldMove = Boolean(dropTarget);
+
+    drag.row.classList.remove('folder-pointer-dragging');
+    document.body.classList.remove('folder-pointer-dragging');
+    clearFolderDropIndicators();
+    document.removeEventListener('pointermove', handleFolderPointerMove);
+    document.removeEventListener('pointerup', handleFolderPointerUp);
+    document.removeEventListener('pointercancel', handleFolderPointerUp);
+    _folderPointerDrag = null;
+
+    if (shouldMove) {
+        moveFolderByDrop(
+            drag.folderId,
+            dropTarget.targetId,
+            dropTarget.targetType,
+            dropTarget.mode,
+            dropTarget.insertAfter
+        );
+    }
+}
+
+let _treePointerDrag = null;
+let _suppressDocumentClickUntil = 0;
+
+function handleDocumentClick(event, docId) {
+    if (Date.now() < _suppressDocumentClickUntil) {
+        event.preventDefault();
+        return;
+    }
+    openDocumentInEditor(docId);
+}
+
+function getTreeItem(type, id) {
+    const collection = type === 'folder' ? folders : documents;
+    return collection.find(item => item.id === id) || null;
+}
+
+function getTreeItemParent(type, item) {
+    return type === 'folder' ? (item.parentId || null) : (item.folderId || null);
+}
+
+function setTreeItemParent(type, item, parentId) {
+    if (type === 'folder') item.parentId = parentId;
+    else item.folderId = parentId;
+}
+
+function moveTreeItemByDrop(dragType, dragId, dropTarget) {
+    const draggedItem = getTreeItem(dragType, dragId);
+    if (!draggedItem || !dropTarget) return false;
+
+    const { targetType, targetId, mode, parentId, insertAfter } = dropTarget;
+    const targetItem = targetType ? getTreeItem(targetType, targetId) : null;
+    const oldParentId = getTreeItemParent(dragType, draggedItem);
+
+    if (targetItem && targetType === dragType && targetId === dragId) return false;
+    if (dragType === 'folder' && targetType === 'folder' && targetItem && isFolderDescendant(targetId, dragId)) {
+        showToast("Can't move a folder into its own subfolder");
+        return false;
+    }
+
+    let newParentId = null;
+    if (mode === 'child') {
+        if (targetType !== 'folder' || !targetItem) return false;
+        newParentId = targetId;
+    } else if (mode === 'start' || mode === 'end') {
+        newParentId = parentId || null;
+    } else if (targetItem) {
+        newParentId = getTreeItemParent(targetType, targetItem);
+    }
+
+    const siblings = getMixedLevelItems(newParentId, currentProjectId, dragId);
+
+    if (mode === 'sibling' || mode === 'start') {
+        if (mode === 'start') {
+            siblings.unshift({ type: dragType, id: dragId, item: draggedItem });
+            siblings.forEach((entry, index) => { entry.item.order = index; });
+        } else {
+        const targetIndex = siblings.findIndex(entry => entry.type === targetType && entry.id === targetId);
+        if (targetIndex === -1) return false;
+        const insertIndex = insertAfter ? targetIndex + 1 : targetIndex;
+        siblings.splice(insertIndex, 0, { type: dragType, id: dragId, item: draggedItem });
+        siblings.forEach((entry, index) => { entry.item.order = index; });
+        }
+    } else {
+        draggedItem.order = siblings.length;
+    }
+
+    setTreeItemParent(dragType, draggedItem, newParentId);
+    normalizeMixedLevelOrders(oldParentId);
+    normalizeMixedLevelOrders(newParentId);
+    autoSave();
+    updateDocumentsList();
+    return true;
+}
+
+function handleTreePointerDown(event, dragType, dragId) {
+    if (event.button !== undefined && event.button !== 0) return;
+
+    if (dragType === 'document' && event.target.closest('button, input, label, .doc-row-toggle')) {
+        return;
+    }
+
+    const rowSelector = dragType === 'folder' ? '.folder-row' : '.document-card';
+    const row = event.currentTarget.closest(rowSelector);
+    if (!row) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+
+    _treePointerDrag = {
+        dragType,
+        dragId,
+        pointerId: event.pointerId,
+        row,
+        startX: event.clientX,
+        startY: event.clientY,
+        active: false,
+        dropTarget: null
+    };
+
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch (e) { /* no-op */ }
+    document.addEventListener('pointermove', handleTreePointerMove, { passive: false });
+    document.addEventListener('pointerup', handleTreePointerUp, { passive: false });
+    document.addEventListener('pointercancel', handleTreePointerUp, { passive: false });
+}
+
+function handleTreePointerMove(event) {
+    const drag = _treePointerDrag;
+    if (!drag || event.pointerId !== drag.pointerId) return;
+
+    const distance = Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY);
+    if (!drag.active && distance < 5) return;
+
+    event.preventDefault();
+    if (!drag.active) {
+        drag.active = true;
+        drag.row.classList.add('tree-pointer-dragging');
+        document.body.classList.add('folder-pointer-dragging');
+    }
+
+    clearFolderDropIndicators();
+
+    const element = document.elementFromPoint(event.clientX, event.clientY);
+    const dropZone = element && element.closest('.folder-drop-zone, .level-end-drop');
+    const targetRow = element && element.closest('.folder-row');
+    const targetCard = element && element.closest('.document-card');
+
+    if (dropZone) {
+        const folderId = dropZone.dataset.folderId;
+        const parentId = dropZone.dataset.parentId;
+        if (folderId) {
+            const targetId = parseInt(folderId);
+            if (targetId !== drag.dragId || drag.dragType !== 'folder') {
+                dropZone.classList.add('drop-zone-active');
+                drag.dropTarget = { targetType: 'folder', targetId, mode: 'child', insertAfter: false };
+            } else {
+                drag.dropTarget = null;
+            }
+        } else {
+            const position = dropZone.dataset.position === 'start' ? 'start' : 'end';
+            drag.dropTarget = {
+                targetType: null,
+                targetId: null,
+                mode: position,
+                parentId: parentId ? parseInt(parentId) : null,
+                insertAfter: position === 'end'
+            };
+            dropZone.classList.add('drop-zone-active');
+        }
+        return;
+    }
+
+    if (targetCard) {
+        const targetId = parseInt(targetCard.dataset.docId);
+        if (drag.dragType === 'document' && targetId === drag.dragId) {
+            drag.dropTarget = null;
+            return;
+        }
+        const rect = targetCard.getBoundingClientRect();
+        const insertAfter = event.clientY >= rect.top + rect.height / 2;
+        targetCard.style.borderTop = insertAfter ? '' : '3px solid var(--accent-primary)';
+        targetCard.style.borderBottom = insertAfter ? '3px solid var(--accent-primary)' : '';
+        drag.dropTarget = { targetType: 'document', targetId, mode: 'sibling', insertAfter };
+        return;
+    }
+
+    if (targetRow) {
+        const targetId = parseInt(targetRow.dataset.folderId);
+        if (drag.dragType === 'folder' && targetId === drag.dragId) {
+            drag.dropTarget = null;
+            return;
+        }
+        const rect = targetRow.getBoundingClientRect();
+        const midpoint = rect.top + rect.height / 2;
+        const centerBand = Math.max(10, rect.height * 0.2);
+
+        if (Math.abs(event.clientY - midpoint) <= centerBand) {
+            targetRow.style.borderBottom = '3px solid var(--accent-primary)';
+            drag.dropTarget = { targetType: 'folder', targetId, mode: 'child', insertAfter: false };
+        } else {
+            const insertAfter = event.clientY > midpoint;
+            targetRow.style.borderTop = insertAfter ? '' : '3px solid var(--accent-primary)';
+            targetRow.style.borderBottom = insertAfter ? '3px solid var(--accent-primary)' : '';
+            drag.dropTarget = { targetType: 'folder', targetId, mode: 'sibling', insertAfter };
+        }
+        return;
+    }
+
+    drag.dropTarget = null;
+}
+
+function handleTreePointerUp(event) {
+    const drag = _treePointerDrag;
+    if (!drag || (event.pointerId !== undefined && event.pointerId !== drag.pointerId)) return;
+
+    event.preventDefault();
+    const dropTarget = drag.active ? drag.dropTarget : null;
+    if (drag.active && drag.dragType === 'document') {
+        _suppressDocumentClickUntil = Date.now() + 350;
+    }
+
+    drag.row.classList.remove('tree-pointer-dragging');
+    document.body.classList.remove('folder-pointer-dragging');
+    clearFolderDropIndicators();
+    document.removeEventListener('pointermove', handleTreePointerMove);
+    document.removeEventListener('pointerup', handleTreePointerUp);
+    document.removeEventListener('pointercancel', handleTreePointerUp);
+    _treePointerDrag = null;
+
+    if (dropTarget) {
+        moveTreeItemByDrop(drag.dragType, drag.dragId, dropTarget);
+    }
+}
+
 function handleFolderDragStart(event, folderId) {
     _dragType = 'folder';
     _dragId   = folderId;
@@ -2035,6 +2554,7 @@ function handleFolderDropZoneOver(event) {
 }
 
 function handleTreeDrop(event) {
+    event.preventDefault();
     event.stopPropagation();
 
     // Clear all indicators
@@ -2111,6 +2631,10 @@ function handleTreeDrop(event) {
             if (event.clientY >= mid - 10 && event.clientY <= mid + 10) {
                 // Drop onto centre: make it a subfolder
                 draggedFolder.parentId = targetFolderId;
+                const childFolders = folders
+                    .filter(f => f.projectId === currentProjectId && (f.parentId || null) === targetFolderId && f.id !== _dragId)
+                    .sort((a, b) => (a.order || 0) - (b.order || 0));
+                draggedFolder.order = childFolders.length;
             } else {
                 // Drop above/below: reorder at same level as target
                 draggedFolder.parentId = targetFolder.parentId || null;
@@ -2124,6 +2648,20 @@ function handleTreeDrop(event) {
                 sameLevelFolders.forEach((f, i) => { f.order = i; });
             }
 
+            // Normalize sibling order after moving between folder levels.
+            const siblingGroups = new Map();
+            folders
+                .filter(f => f.projectId === currentProjectId)
+                .forEach(f => {
+                    const key = f.parentId || null;
+                    if (!siblingGroups.has(key)) siblingGroups.set(key, []);
+                    siblingGroups.get(key).push(f);
+                });
+            siblingGroups.forEach(group => {
+                group.sort((a, b) => (a.order || 0) - (b.order || 0));
+                group.forEach((f, i) => { f.order = i; });
+            });
+
             autoSave();
             updateDocumentsList();
         }
@@ -2135,6 +2673,7 @@ function handleTreeDrop(event) {
 }
 
 function handleFolderDropZoneDrop(event, targetFolderId) {
+    event.preventDefault();
     event.stopPropagation();
     document.querySelectorAll('.folder-drop-zone, .doc-list-end-drop').forEach(el => {
         el.classList.remove('drop-zone-active');
@@ -2143,12 +2682,15 @@ function handleFolderDropZoneDrop(event, targetFolderId) {
     if (_dragType === 'doc') {
         const draggedDoc = documents.find(d => d.id === _dragId);
         if (draggedDoc) {
+            const oldFolderId = draggedDoc.folderId || null;
             draggedDoc.folderId = targetFolderId;
             // Put it at end of that level
             const sameLevelDocs = documents.filter(d =>
                 d.projectId === currentProjectId && (d.folderId || null) === targetFolderId && d.id !== _dragId
             );
             draggedDoc.order = sameLevelDocs.length;
+            normalizeMixedLevelOrders(oldFolderId);
+            normalizeMixedLevelOrders(targetFolderId);
             autoSave();
             updateDocumentsList();
         }
@@ -2156,6 +2698,10 @@ function handleFolderDropZoneDrop(event, targetFolderId) {
         const draggedFolder = folders.find(f => f.id === _dragId);
         if (draggedFolder && targetFolderId !== _dragId && !isFolderDescendant(targetFolderId, _dragId)) {
             draggedFolder.parentId = targetFolderId;
+            const siblingFolders = folders
+                .filter(f => f.projectId === currentProjectId && (f.parentId || null) === targetFolderId && f.id !== _dragId)
+                .sort((a, b) => (a.order || 0) - (b.order || 0));
+            draggedFolder.order = siblingFolders.length;
             autoSave();
             updateDocumentsList();
         }
@@ -5803,30 +6349,30 @@ function applyExternalEditorChanges() {
     showToast('Changes applied! 📝');
 }
 
-/* ========== EXPORT TO MARKDOWN ========== */
+/* ========== EXPORT HELPERS ========== */
 
-function exportProjectToMarkdown() {
-    // 1. Validation
+function getCurrentProjectExportData() {
     if (!currentProjectId) {
         showToast('Please select a project to export.');
-        return;
+        return null;
     }
 
     const project = projects.find(p => p.id === currentProjectId);
-    if (!project) return;
+    if (!project) return null;
 
-    // 2. Get only Chapter-type documents that are enabled, sorted by their order
     const chapters = documents
         .filter(d => d.projectId === currentProjectId && d.enabled && d.type === 'Chapter')
         .sort((a, b) => (a.order || 0) - (b.order || 0));
 
     if (chapters.length === 0) {
         showToast('No enabled Chapter documents to export.');
-        return;
+        return null;
     }
 
-    // 3. Build the full Markdown text
-    // Documents are stored as Markdown already — no conversion needed.
+    return { project, chapters };
+}
+
+function buildProjectMarkdownExportText(project, chapters) {
     let fullText = `# ${project.title}\n`;
     if (project.subtitle) {
         fullText += `## ${project.subtitle}\n`;
@@ -5837,42 +6383,364 @@ function exportProjectToMarkdown() {
     fullText += `\n---\n\n`;
 
     chapters.forEach((doc, idx) => {
-        // Chapter title as a heading
         fullText += `## ${doc.title}\n`;
         if (doc.subtitle) {
             fullText += `### ${doc.subtitle}\n`;
         }
         fullText += `\n`;
 
-        // Content is already Markdown; strip ==highlight== markers to plain text
         let content = doc.content || '';
         content = content.replace(/==([^=]+)==/g, '$1');
 
         fullText += content.trim();
-
-        // Separator between chapters (skip after last)
-        if (idx < chapters.length - 1) {
-            fullText += `\n\n\n---\n\n\n`;
-        } else {
-            fullText += `\n`;
-        }
+        fullText += idx < chapters.length - 1 ? `\n\n\n---\n\n\n` : `\n`;
     });
 
-    // 4. Trigger Download
+    return fullText;
+}
+
+function buildProjectPdfExportHtml(project, chapters) {
+    let html = `
+        <style>
+            .poe-pdf-export {
+                font-family: Georgia, "Times New Roman", serif;
+                font-size: 12pt;
+                line-height: 1.55;
+                color: #121212;
+                max-width: 7.2in;
+                margin: 0 auto;
+            }
+            .poe-pdf-export .project-title {
+                font-size: 26pt;
+                margin: 0 0 0.1in 0;
+            }
+            .poe-pdf-export .project-subtitle {
+                font-size: 16pt;
+                margin: 0 0 0.12in 0;
+                color: #444;
+            }
+            .poe-pdf-export .project-description {
+                margin: 0 0 0.24in 0;
+                color: #333;
+                font-style: italic;
+            }
+            .poe-pdf-export .chapter {
+                break-inside: avoid-page;
+            }
+            .poe-pdf-export .chapter + .chapter {
+                break-before: page;
+            }
+            .poe-pdf-export .chapter-title {
+                font-size: 18pt;
+                margin: 0 0 0.08in 0;
+            }
+            .poe-pdf-export .chapter-subtitle {
+                font-size: 13pt;
+                margin: 0 0 0.15in 0;
+                color: #555;
+            }
+            .poe-pdf-export h1, .poe-pdf-export h2, .poe-pdf-export h3,
+            .poe-pdf-export h4, .poe-pdf-export h5, .poe-pdf-export h6 {
+                margin-top: 0.14in;
+                margin-bottom: 0.08in;
+                break-after: avoid-page;
+            }
+            .poe-pdf-export p, .poe-pdf-export li, .poe-pdf-export blockquote {
+                margin: 0 0 0.11in 0;
+                orphans: 3;
+                widows: 3;
+            }
+            .poe-pdf-export blockquote {
+                border-left: 2px solid #bbb;
+                padding-left: 0.14in;
+                color: #333;
+            }
+            .poe-pdf-export code {
+                background: #f4f4f4;
+                border: 1px solid #e4e4e4;
+                border-radius: 3px;
+                padding: 0.02in 0.05in;
+                font-size: 10.5pt;
+            }
+            .poe-pdf-export pre {
+                background: #f8f8f8;
+                border: 1px solid #e8e8e8;
+                border-radius: 4px;
+                padding: 0.12in;
+                overflow: hidden;
+            }
+            .poe-pdf-export hr {
+                border: 0;
+                border-top: 1px solid #ddd;
+                margin: 0.2in 0;
+            }
+        </style>
+        <div class="poe-pdf-export">
+            <header>
+                <h1 class="project-title">${escapeHtml(project.title || '')}</h1>
+                ${project.subtitle ? `<h2 class="project-subtitle">${escapeHtml(project.subtitle)}</h2>` : ''}
+                ${project.description ? `<p class="project-description">${escapeHtml(project.description)}</p>` : ''}
+            </header>
+    `;
+
+    chapters.forEach(doc => {
+        let content = doc.content || '';
+        content = content.replace(/==([^=]+)==/g, '$1');
+
+        const chapterHtml = DOMPurify.sanitize(marked.parse(content || ''));
+
+        html += `
+            <section class="chapter">
+                <h2 class="chapter-title">${escapeHtml(doc.title || '')}</h2>
+                ${doc.subtitle ? `<h3 class="chapter-subtitle">${escapeHtml(doc.subtitle)}</h3>` : ''}
+                <div class="chapter-content">${chapterHtml}</div>
+            </section>
+        `;
+    });
+
+    html += `</div>`;
+    return html;
+}
+
+function buildSingleChapterPdfHtml(project, doc, includeProjectHeader) {
+    let content = doc.content || '';
+    content = content.replace(/==([^=]+)==/g, '$1');
+    const chapterHtml = DOMPurify.sanitize(marked.parse(content || ''));
+
+    return `
+        <style>
+            .poe-pdf-export {
+                font-family: Georgia, "Times New Roman", serif;
+                font-size: 12pt;
+                line-height: 1.55;
+                color: #121212;
+                max-width: 7.2in;
+                margin: 0 auto;
+                background: #fff;
+            }
+            .poe-pdf-export .project-title {
+                font-size: 26pt;
+                margin: 0 0 0.1in 0;
+            }
+            .poe-pdf-export .project-subtitle {
+                font-size: 16pt;
+                margin: 0 0 0.12in 0;
+                color: #444;
+            }
+            .poe-pdf-export .project-description {
+                margin: 0 0 0.24in 0;
+                color: #333;
+                font-style: italic;
+            }
+            .poe-pdf-export .chapter-title {
+                font-size: 18pt;
+                margin: 0 0 0.08in 0;
+            }
+            .poe-pdf-export .chapter-subtitle {
+                font-size: 13pt;
+                margin: 0 0 0.15in 0;
+                color: #555;
+            }
+            .poe-pdf-export h1, .poe-pdf-export h2, .poe-pdf-export h3,
+            .poe-pdf-export h4, .poe-pdf-export h5, .poe-pdf-export h6 {
+                margin-top: 0.14in;
+                margin-bottom: 0.08in;
+                break-after: avoid-page;
+            }
+            .poe-pdf-export p, .poe-pdf-export li, .poe-pdf-export blockquote {
+                margin: 0 0 0.11in 0;
+                orphans: 3;
+                widows: 3;
+            }
+            .poe-pdf-export blockquote {
+                border-left: 2px solid #bbb;
+                padding-left: 0.14in;
+                color: #333;
+            }
+            .poe-pdf-export code {
+                background: #f4f4f4;
+                border: 1px solid #e4e4e4;
+                border-radius: 3px;
+                padding: 0.02in 0.05in;
+                font-size: 10.5pt;
+            }
+            .poe-pdf-export pre {
+                background: #f8f8f8;
+                border: 1px solid #e8e8e8;
+                border-radius: 4px;
+                padding: 0.12in;
+                overflow: hidden;
+            }
+            .poe-pdf-export hr {
+                border: 0;
+                border-top: 1px solid #ddd;
+                margin: 0.2in 0;
+            }
+        </style>
+        <div class="poe-pdf-export">
+            ${includeProjectHeader ? `
+                <header>
+                    <h1 class="project-title">${escapeHtml(project.title || '')}</h1>
+                    ${project.subtitle ? `<h2 class="project-subtitle">${escapeHtml(project.subtitle)}</h2>` : ''}
+                    ${project.description ? `<p class="project-description">${escapeHtml(project.description)}</p>` : ''}
+                </header>
+            ` : ''}
+            <section class="chapter">
+                <h2 class="chapter-title">${escapeHtml(doc.title || '')}</h2>
+                ${doc.subtitle ? `<h3 class="chapter-subtitle">${escapeHtml(doc.subtitle)}</h3>` : ''}
+                <div class="chapter-content">${chapterHtml}</div>
+            </section>
+        </div>
+    `;
+}
+
+function getRowInkScore(ctx, width, y) {
+    const safeY = Math.max(0, Math.floor(y));
+    const row = ctx.getImageData(0, safeY, width, 1).data;
+    let inkPixels = 0;
+    const pixelStep = 4;
+
+    for (let i = 0; i < row.length; i += 4 * pixelStep) {
+        const r = row[i];
+        const g = row[i + 1];
+        const b = row[i + 2];
+        const a = row[i + 3];
+        const luminance = (r + g + b) / 3;
+
+        if (a > 10 && luminance < 245) {
+            inkPixels += 1;
+        }
+    }
+
+    return inkPixels;
+}
+
+function findNaturalPageBreakY(ctx, width, startY, preferredEndY, chapterHeight) {
+    if (preferredEndY >= chapterHeight) {
+        return chapterHeight;
+    }
+
+    const minChunkHeight = Math.max(220, Math.floor((preferredEndY - startY) * 0.55));
+    const minBreakY = Math.min(chapterHeight - 1, startY + minChunkHeight);
+    const searchRadius = 180;
+    const searchStart = Math.max(minBreakY, preferredEndY - searchRadius);
+    const searchEnd = Math.min(chapterHeight - 1, preferredEndY + searchRadius);
+
+    let bestY = preferredEndY;
+    let bestScore = Number.POSITIVE_INFINITY;
+
+    for (let y = searchStart; y <= searchEnd; y += 2) {
+        const inkScore = getRowInkScore(ctx, width, y);
+        const distancePenalty = Math.abs(y - preferredEndY) * 0.03;
+        const score = inkScore + distancePenalty;
+
+        if (score < bestScore) {
+            bestScore = score;
+            bestY = y;
+        }
+    }
+
+    return Math.max(minBreakY, bestY);
+}
+
+function exportProjectToMarkdown() {
+    const exportData = getCurrentProjectExportData();
+    if (!exportData) return;
+
+    const { project, chapters } = exportData;
+    const fullText = buildProjectMarkdownExportText(project, chapters);
+
     const blob = new Blob([fullText], { type: 'text/markdown;charset=utf-8' });
-    const url  = URL.createObjectURL(blob);
-    const a    = document.createElement('a');
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
 
     const safeTitle = project.title.replace(/[^a-z0-9]/gi, '_').toLowerCase();
-    a.href     = url;
+    a.href = url;
     a.download = `${safeTitle}_export.md`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
 
-    showToast(`Exported ${chapters.length} chapter${chapters.length !== 1 ? 's' : ''} 📚`);
+    showToast(`Exported ${chapters.length} chapter${chapters.length !== 1 ? 's' : ''}`);
     closeMenu();
+}
+
+async function exportProjectToPDF() {
+    const exportData = getCurrentProjectExportData();
+    if (!exportData) return;
+
+    const { project, chapters } = exportData;
+    const safeTitle = (project.title || 'poe_write_book').replace(/[^a-z0-9]/gi, '_');
+
+    try {
+        const printWindow = window.open('', '_blank');
+        if (!printWindow) {
+            showToast('Popup blocked. Please allow popups for PDF export.');
+            return;
+        }
+
+        const exportHtml = buildProjectPdfExportHtml(project, chapters);
+        const printableDoc = `
+            <!DOCTYPE html>
+            <html lang="en">
+            <head>
+                <meta charset="UTF-8">
+                <meta name="viewport" content="width=device-width, initial-scale=1.0">
+                <title>${escapeHtml(safeTitle)} - PDF Export</title>
+                <style>
+                    @page {
+                        size: letter;
+                        margin: 0.7in 0.6in;
+                    }
+                    html, body {
+                        background: #fff;
+                        margin: 0;
+                        padding: 0;
+                    }
+                    .poe-pdf-export {
+                        max-width: none !important;
+                        margin: 0 !important;
+                    }
+                    .poe-pdf-export .chapter {
+                        break-inside: auto !important;
+                        page-break-inside: auto !important;
+                    }
+                    .poe-pdf-export .chapter + .chapter {
+                        break-before: page;
+                        page-break-before: always;
+                    }
+                    @media print {
+                        body {
+                            -webkit-print-color-adjust: exact;
+                            print-color-adjust: exact;
+                        }
+                    }
+                </style>
+            </head>
+            <body>
+                ${exportHtml}
+            </body>
+            </html>
+        `;
+
+        printWindow.document.open();
+        printWindow.document.write(printableDoc);
+        printWindow.document.close();
+
+        printWindow.onload = () => {
+            setTimeout(() => {
+                printWindow.focus();
+                printWindow.print();
+            }, 100);
+        };
+
+        showToast(`Opened print dialog for ${chapters.length} chapter${chapters.length !== 1 ? 's' : ''}`);
+        closeMenu();
+    } catch (error) {
+        console.error('PDF export failed:', error);
+        showToast('PDF export failed. Please try again.');
+    }
 }
 
 // Add these functions after the toggleDocument() function (around line 580)

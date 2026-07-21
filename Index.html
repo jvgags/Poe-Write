@@ -27,6 +27,8 @@
     
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/dompurify@3.0.6/dist/purify.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 
     <script>
         (function () {
@@ -93,6 +95,7 @@
         <button onclick="openNewProjectModal(); closeMenu()">📝 New Project</button>
         <button onclick="createBackup(); closeMenu()">💾 Export Backup</button>
         <button onclick="exportProjectToMarkdown()">📚 Export Book (Markdown)</button>
+        <button onclick="exportProjectToPDF()">📄 Export Book (PDF)</button>
         <label class="file-input-label">
             <input type="file" id="restoreFile" accept=".poe" onchange="restoreFromBackup(this.files[0])"
                 style="display:none;">
@@ -1181,3 +1184,4 @@
 </body>
 
 </html>
+
