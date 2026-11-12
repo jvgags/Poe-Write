@@ -1752,8 +1752,7 @@ function renderMixedFolderLevel(parentId, depth) {
 
     html += `<div class="doc-list-end-drop level-start-drop"
                   data-parent-id="${parentId === null ? '' : parentId}"
-                  data-position="start"
-                  onpointerover="this.classList.add('drop-zone-active')">
+                  data-position="start">
               </div>`;
 
     levelItems.forEach(entry => {
@@ -2414,7 +2413,7 @@ function handleTreePointerMove(event) {
     clearFolderDropIndicators();
 
     const element = document.elementFromPoint(event.clientX, event.clientY);
-    const dropZone = element && element.closest('.folder-drop-zone, .level-end-drop');
+    const dropZone = element && element.closest('.folder-drop-zone, .level-start-drop, .level-end-drop');
     const targetRow = element && element.closest('.folder-row');
     const targetCard = element && element.closest('.document-card');
 
