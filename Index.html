@@ -277,6 +277,7 @@
                         
                         <div class="toolbar-section">
                             <button class="tb-btn tb-icon" onclick="saveDocument()" title="Save">💾</button>
+                            <button class="tb-btn tb-icon" id="exportChapterMarkdownBtn" onclick="exportChapterToMarkdown(currentDocumentId)" title="Export Chapter as Markdown" aria-label="Export Chapter as Markdown" style="display:none;">⬇</button>
                             <button class="tb-btn tb-icon" onclick="insertMarkdown('hr')" title="Divider">―</button>
                             <button class="tb-btn tb-icon" onclick="insertMarkdown('table')" title="Table">▦</button>
                         </div>
@@ -1157,6 +1158,9 @@
         </button>
         <button class="context-menu-item" onclick="contextMenuDuplicateDoc()">
             <span class="context-menu-icon">📋</span> Duplicate
+        </button>
+        <button class="context-menu-item" id="docContextExportChapter" onclick="contextMenuExportChapter()" style="display:none;">
+            <span class="context-menu-icon">📥</span> Export Chapter (Markdown)
         </button>
         <div class="context-menu-divider"></div>
         <button class="context-menu-item context-menu-danger" onclick="contextMenuDeleteDoc()">

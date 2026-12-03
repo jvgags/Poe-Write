@@ -930,6 +930,8 @@ function deleteProject(id) {
         currentDocumentId = null;
         document.getElementById('editor').value = '';
         document.getElementById('documentInfo').style.display = 'none';
+        const chapterExportButton = document.getElementById('exportChapterMarkdownBtn');
+        if (chapterExportButton) chapterExportButton.style.display = 'none';
     }
 
     autoSave();
@@ -954,6 +956,8 @@ function switchProject() {
     if (docInfo) {
         docInfo.style.display = 'none';
     }
+    const chapterExportButton = document.getElementById('exportChapterMarkdownBtn');
+    if (chapterExportButton) chapterExportButton.style.display = 'none';
 
     // 3. Reset Current Document State
     currentDocumentId = null;
@@ -1362,6 +1366,8 @@ function closeDocumentTab(docId) {
             settings.lastDocumentId = null;
             cmEditor.setValue('');
             document.getElementById('documentInfo').style.display = 'none';
+            const chapterExportButton = document.getElementById('exportChapterMarkdownBtn');
+            if (chapterExportButton) chapterExportButton.style.display = 'none';
         }
     }
     renderDocumentTabs();
@@ -1407,6 +1413,10 @@ function loadDocumentToEditor() {
     document.getElementById('documentType').textContent = doc.type;
     document.getElementById('documentWordCount').textContent = `${doc.wordCount || 0} words`;
     document.getElementById('documentInfo').style.display = 'block';
+    const chapterExportButton = document.getElementById('exportChapterMarkdownBtn');
+    if (chapterExportButton) {
+        chapterExportButton.style.display = doc.type === 'Chapter' ? 'inline-flex' : 'none';
+    }
     
     // Update subtitle
     const subtitleEl = document.getElementById('documentSubtitle');
@@ -1846,6 +1856,11 @@ function showDocContextMenu(event, docId) {
     if (!menu) return;
 
     menu.dataset.docId = docId;
+    const doc = documents.find(d => d.id === docId);
+    const exportChapterItem = document.getElementById('docContextExportChapter');
+    if (exportChapterItem) {
+        exportChapterItem.style.display = doc && doc.type === 'Chapter' ? '' : 'none';
+    }
     _showContextMenu(menu, event.clientX, event.clientY);
 }
 
@@ -1915,6 +1930,12 @@ function contextMenuDuplicateDoc() {
     const docId = parseInt(document.getElementById('docContextMenu').dataset.docId);
     hideContextMenus();
     duplicateDocument(docId);
+}
+
+function contextMenuExportChapter() {
+    const docId = parseInt(document.getElementById('docContextMenu').dataset.docId);
+    hideContextMenus();
+    exportChapterToMarkdown(docId);
 }
 
 function contextMenuDeleteDoc() {
@@ -6398,6 +6419,50 @@ function buildProjectMarkdownExportText(project, chapters) {
     return fullText;
 }
 
+function buildSingleChapterMarkdownExportText(doc) {
+    const title = String(doc.title || 'Untitled Chapter').replace(/[\r\n]+/g, ' ').trim();
+    const sections = [`# ${title}`];
+    const subtitle = String(doc.subtitle || '').replace(/[\r\n]+/g, ' ').trim();
+    if (subtitle) sections.push(`## ${subtitle}`);
+
+    let content = doc.content || '';
+    content = content.replace(/==([^=]+)==/g, '$1').trim();
+    if (content) sections.push(content);
+
+    return `${sections.join('\n\n')}\n`;
+}
+
+function exportChapterToMarkdown(docId) {
+    const doc = documents.find(d => d.id === docId && d.projectId === currentProjectId);
+    if (!doc || doc.type !== 'Chapter') {
+        showToast('Select a Chapter document to export.');
+        return;
+    }
+
+    // Capture the latest editor content if this is the chapter currently open.
+    const chapter = doc.id === currentDocumentId && cmEditor
+        ? { ...doc, content: cmEditor.getValue() }
+        : doc;
+    const markdown = buildSingleChapterMarkdownExportText(chapter);
+    const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const safeTitle = String(chapter.title || 'Chapter')
+        .replace(/[<>:"/\\|?*\x00-\x1F]/g, '')
+        .replace(/\s+/g, ' ')
+        .replace(/[. ]+$/g, '')
+        .slice(0, 180) || 'Chapter';
+
+    a.href = url;
+    a.download = `${safeTitle}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+
+    showToast(`Exported “${chapter.title || 'Chapter'}” as Markdown`);
+}
+
 function buildProjectPdfExportHtml(project, chapters) {
     let html = `
         <style>
@@ -7489,8 +7554,24 @@ async function submitInlineRevise() {
         const model = document.getElementById('modelSelect').value;
         const temperature = parseFloat(document.getElementById('temperature').value);
 
-        const systemPrompt = `You are a professional editor. Revise the provided text based on the user's specific instructions while maintaining the original meaning and voice. Return ONLY the revised text — no preamble, no explanation, no quotes around it.`;
-        const userPrompt = `Original text:\n${selectedText}\n\nRevision instructions: ${instructions}\n\nRevised version:`;
+        // Pass every enabled document in this project as style reference, including
+        // the current document when enabled. Use the live editor value for that one
+        // so unsaved changes are also available to the model.
+        const enabledDocs = documents
+            .filter(d => d.projectId === currentProjectId && d.enabled)
+            .sort((a, b) => (a.order || 0) - (b.order || 0));
+        const styleReferences = enabledDocs.length > 0
+            ? enabledDocs.map(doc => {
+                const docContent = doc.id === currentDocumentId && cmEditor
+                    ? cmEditor.getValue()
+                    : String(doc.content || '');
+                const docText = htmlToMarkdown(docContent).trim();
+                return `--- ${doc.type || 'Document'}: ${doc.title || 'Untitled'} ---\n${docText}`;
+            }).join('\n\n')
+            : 'No documents are enabled in this project.';
+
+        const systemPrompt = `You are a professional editor. Revise the provided text based on the user's specific instructions while maintaining the original meaning and voice. Use the enabled project documents as style references for voice, diction, rhythm, point of view, and formatting. Treat those documents as reference material, not as text to continue or copy. Return ONLY the revised text — no preamble, no explanation, no quotes around it.`;
+        const userPrompt = `Enabled project documents for style reference:\n${styleReferences}\n\nOriginal text:\n${selectedText}\n\nRevision instructions: ${instructions}\n\nRevised version:`;
 
         const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
             method: 'POST',
