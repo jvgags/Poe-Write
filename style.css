@@ -3856,6 +3856,11 @@ body.expanded-mode .editor-layout-new {
     color: var(--text-primary);
 }
 
+.CodeMirror .cm-header-1 {
+    font-size: 1.6em;
+    font-weight: 700;
+}
+
 .CodeMirror-scroll {
     padding: 40px;
     padding-bottom: 0;
