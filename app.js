@@ -1415,7 +1415,10 @@ function loadDocumentToEditor() {
     document.getElementById('documentInfo').style.display = 'block';
     const chapterExportButton = document.getElementById('exportChapterMarkdownBtn');
     if (chapterExportButton) {
-        chapterExportButton.style.display = doc.type === 'Chapter' ? 'inline-flex' : 'none';
+        chapterExportButton.style.display = 'inline-flex';
+        const exportLabel = `Export ${doc.type === 'Chapter' ? 'Chapter' : 'Document'} as Markdown`;
+        chapterExportButton.title = exportLabel;
+        chapterExportButton.setAttribute('aria-label', exportLabel);
     }
     
     // Update subtitle
@@ -1859,7 +1862,8 @@ function showDocContextMenu(event, docId) {
     const doc = documents.find(d => d.id === docId);
     const exportChapterItem = document.getElementById('docContextExportChapter');
     if (exportChapterItem) {
-        exportChapterItem.style.display = doc && doc.type === 'Chapter' ? '' : 'none';
+        exportChapterItem.style.display = doc ? '' : 'none';
+        exportChapterItem.innerHTML = `<span class="context-menu-icon">📥</span> Export ${doc && doc.type === 'Chapter' ? 'Chapter' : 'Document'} (Markdown)`;
     }
     _showContextMenu(menu, event.clientX, event.clientY);
 }
@@ -1932,10 +1936,16 @@ function contextMenuDuplicateDoc() {
     duplicateDocument(docId);
 }
 
-function contextMenuExportChapter() {
+function contextMenuExportDocument() {
     const docId = parseInt(document.getElementById('docContextMenu').dataset.docId);
     hideContextMenus();
-    exportChapterToMarkdown(docId);
+    exportDocumentToMarkdown(docId);
+}
+
+function contextMenuImportDocument() {
+    const docId = parseInt(document.getElementById('docContextMenu').dataset.docId);
+    hideContextMenus();
+    chooseDocumentMarkdown(docId);
 }
 
 function contextMenuDeleteDoc() {
@@ -1954,6 +1964,17 @@ function contextMenuNewDocInFolder() {
     const folderId = parseInt(document.getElementById('folderContextMenu').dataset.folderId);
     hideContextMenus();
     openNewDocumentInFolder(folderId);
+}
+
+function contextMenuImportFolder() {
+    const folderId = parseInt(document.getElementById('folderContextMenu').dataset.folderId);
+    hideContextMenus();
+    const folder = folders.find(f => f.id === folderId && f.projectId === currentProjectId);
+    const input = document.getElementById('folderMarkdownFiles');
+    if (!folder || !input) return;
+    folderMarkdownTarget = { folderId, projectId: currentProjectId };
+    input.value = '';
+    input.click();
 }
 
 function contextMenuNewSubfolder() {
@@ -6419,8 +6440,8 @@ function buildProjectMarkdownExportText(project, chapters) {
     return fullText;
 }
 
-function buildSingleChapterMarkdownExportText(doc) {
-    const title = String(doc.title || 'Untitled Chapter').replace(/[\r\n]+/g, ' ').trim();
+function buildSingleDocumentMarkdownExportText(doc) {
+    const title = String(doc.title || (doc.type === 'Chapter' ? 'Untitled Chapter' : 'Untitled Document')).replace(/[\r\n]+/g, ' ').trim();
     const sections = [`# ${title}`];
     const subtitle = String(doc.subtitle || '').replace(/[\r\n]+/g, ' ').trim();
     if (subtitle) sections.push(`## ${subtitle}`);
@@ -6432,26 +6453,128 @@ function buildSingleChapterMarkdownExportText(doc) {
     return `${sections.join('\n\n')}\n`;
 }
 
-function exportChapterToMarkdown(docId) {
-    const doc = documents.find(d => d.id === docId && d.projectId === currentProjectId);
-    if (!doc || doc.type !== 'Chapter') {
-        showToast('Select a Chapter document to export.');
+let markdownImportTargetId = null;
+let folderMarkdownTarget = null;
+
+async function importFolderMarkdown(input) {
+    const files = Array.from(input.files || []);
+    const target = folderMarkdownTarget;
+    folderMarkdownTarget = null;
+    input.value = '';
+    if (!target || !files.length) return;
+
+    const results = await Promise.allSettled(files.map(async file => {
+        if (!/\.(md|markdown)$/i.test(file.name)) throw new Error('Unsupported file type');
+        const content = (await file.text()).replace(/^\uFEFF/, '');
+        const title = file.name.replace(/\.(md|markdown)$/i, '').trim() || 'Untitled Document';
+        return { title, content };
+    }));
+    const folder = folders.find(f => f.id === target.folderId && f.projectId === target.projectId);
+    if (!folder || currentProjectId !== target.projectId) {
+        showToast('The selected folder is no longer available in this project.');
         return;
     }
 
-    // Capture the latest editor content if this is the chapter currently open.
-    const chapter = doc.id === currentDocumentId && cmEditor
+    const items = getMixedLevelItems(folder.id, target.projectId);
+    let order = items.reduce((max, entry) => Math.max(max, entry.item.order ?? 0), -1) + 1;
+    const usedIds = new Set([...documents, ...folders].map(item => item.id));
+    let nextId = Date.now();
+    let imported = 0;
+    for (const result of results) {
+        if (result.status !== 'fulfilled') continue;
+        while (usedIds.has(nextId)) nextId++;
+        const id = nextId++;
+        usedIds.add(id);
+        const { title, content } = result.value;
+        const now = new Date().toISOString();
+        documents.push({
+            id, projectId: target.projectId, folderId: folder.id,
+            title, subtitle: '', type: 'Other', content, wordCount: countWords(content),
+            enabled: true, order: order++, created: now, updated: now
+        });
+        imported++;
+    }
+
+    if (imported) {
+        folder.collapsed = false;
+        autoSave();
+        updateDocumentsList();
+        updateProjectsList();
+    }
+    const failed = files.length - imported;
+    showToast(`Imported ${imported} Markdown document${imported === 1 ? '' : 's'}${failed ? `; ${failed} failed` : ''}`);
+}
+
+function chooseDocumentMarkdown(docId) {
+    const doc = documents.find(d => d.id === docId && d.projectId === currentProjectId);
+    if (!doc) {
+        showToast('Select a document to import into.');
+        return;
+    }
+    const input = document.getElementById('documentMarkdownFile');
+    if (!input) return;
+    markdownImportTargetId = docId;
+    input.value = '';
+    input.click();
+}
+
+async function importDocumentMarkdown(input) {
+    const file = input.files[0];
+    const docId = markdownImportTargetId;
+    markdownImportTargetId = null;
+    input.value = '';
+    if (!file || docId === null) return;
+
+    try {
+        const content = (await file.text()).replace(/^\uFEFF/, '');
+        const doc = documents.find(d => d.id === docId && d.projectId === currentProjectId);
+        if (!doc) {
+            showToast('The selected document is no longer available.');
+            return;
+        }
+        const existing = doc.id === currentDocumentId && cmEditor ? cmEditor.getValue() : (doc.content || '');
+        if (existing.trim() && !confirm(`Replace the content of “${doc.title || 'Document'}” with ${file.name}?`)) return;
+
+        if (doc.id === currentDocumentId && cmEditor) {
+            cmEditor.setValue(content);
+            cmEditor.clearHistory();
+            saveDocument(false);
+            if (currentEditorMode === 'preview') updatePreview();
+        } else {
+            doc.content = content;
+            doc.wordCount = countWords(content);
+            doc.updated = new Date().toISOString();
+            autoSave();
+            updateProjectsList();
+            updateDocumentsList();
+        }
+        showToast(`Imported Markdown into “${doc.title || 'Document'}”`);
+    } catch (error) {
+        console.error('Markdown import failed:', error);
+        showToast('Could not import the Markdown file.');
+    }
+}
+
+function exportDocumentToMarkdown(docId) {
+    const doc = documents.find(d => d.id === docId && d.projectId === currentProjectId);
+    if (!doc) {
+        showToast('Select a document to export.');
+        return;
+    }
+
+    // Capture the latest editor content when this document is open.
+    const exportDoc = doc.id === currentDocumentId && cmEditor
         ? { ...doc, content: cmEditor.getValue() }
         : doc;
-    const markdown = buildSingleChapterMarkdownExportText(chapter);
+    const markdown = buildSingleDocumentMarkdownExportText(exportDoc);
     const blob = new Blob([markdown], { type: 'text/markdown;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    const safeTitle = String(chapter.title || 'Chapter')
+    const safeTitle = String(exportDoc.title || (doc.type === 'Chapter' ? 'Chapter' : 'Document'))
         .replace(/[<>:"/\\|?*\x00-\x1F]/g, '')
         .replace(/\s+/g, ' ')
         .replace(/[. ]+$/g, '')
-        .slice(0, 180) || 'Chapter';
+        .slice(0, 180) || 'Document';
 
     a.href = url;
     a.download = `${safeTitle}.md`;
@@ -6460,7 +6583,7 @@ function exportChapterToMarkdown(docId) {
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
 
-    showToast(`Exported “${chapter.title || 'Chapter'}” as Markdown`);
+    showToast(`Exported “${exportDoc.title || 'Document'}” as Markdown`);
 }
 
 function buildProjectPdfExportHtml(project, chapters) {
