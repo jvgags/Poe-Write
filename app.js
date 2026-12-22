@@ -882,6 +882,103 @@ async function restoreFromBackup(file) {
 
 /* ========== PROJECT MANAGEMENT ========== */
 
+function exportSingleProject(projectId) {
+    const project = projects.find(p => p.id === projectId);
+    if (!project) {
+        showToast('Select a project to export.');
+        return;
+    }
+    if (currentProjectId === projectId && currentDocumentId && hasUnsavedChanges) {
+        saveDocument(false);
+    }
+    const data = {
+        format: 'PoeWriteProject', version: 1, exported: new Date().toISOString(),
+        project,
+        documents: documents.filter(d => d.projectId === projectId),
+        folders: folders.filter(f => f.projectId === projectId)
+    };
+    const title = String(project.title || 'Project').replace(/[<>:"/\\|?*\x00-\x1F]/g, '').replace(/[. ]+$/g, '').slice(0, 160) || 'Project';
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${title}.poeproject`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`Exported project “${project.title || 'Project'}”`);
+}
+
+function chooseProjectImport() {
+    const input = document.getElementById('projectImportFile');
+    if (!input) return;
+    input.value = '';
+    input.click();
+}
+
+async function importSingleProject(input) {
+    const file = input.files[0];
+    input.value = '';
+    if (!file) return;
+    try {
+        const data = JSON.parse((await file.text()).replace(/^\uFEFF/, ''));
+        if (!data || data.format !== 'PoeWriteProject' || data.version !== 1 ||
+            !data.project || typeof data.project.title !== 'string' ||
+            !Array.isArray(data.documents) || !Array.isArray(data.folders)) {
+            throw new Error('Invalid project format');
+        }
+        const sourceId = data.project.id;
+        const validId = id => Number.isSafeInteger(id) && id > 0;
+        if (!validId(sourceId)) throw new Error('Invalid project ID');
+        const folderIds = new Set();
+        const docIds = new Set();
+        for (const folder of data.folders) {
+            if (!folder || !validId(folder.id) || folderIds.has(folder.id) || folder.projectId !== sourceId || typeof folder.name !== 'string') throw new Error('Invalid folder');
+            folderIds.add(folder.id);
+        }
+        const parents = new Map(data.folders.map(f => [f.id, f.parentId ?? null]));
+        for (const folder of data.folders) {
+            const seen = new Set([folder.id]);
+            let parent = folder.parentId ?? null;
+            while (parent !== null) {
+                if (!folderIds.has(parent) || seen.has(parent)) throw new Error('Invalid folder hierarchy');
+                seen.add(parent);
+                parent = parents.get(parent);
+            }
+        }
+        for (const doc of data.documents) {
+            if (!doc || !validId(doc.id) || docIds.has(doc.id) || doc.projectId !== sourceId ||
+                typeof doc.title !== 'string' || typeof doc.content !== 'string' ||
+                (doc.folderId != null && !folderIds.has(doc.folderId))) throw new Error('Invalid document');
+            docIds.add(doc.id);
+        }
+        const used = new Set([...projects, ...documents, ...folders].map(item => item.id));
+        let nextId = Date.now();
+        const allocateId = () => {
+            while (used.has(nextId)) nextId++;
+            const id = nextId++;
+            used.add(id);
+            return id;
+        };
+        const projectId = allocateId();
+        const folderMap = new Map(data.folders.map(f => [f.id, allocateId()]));
+        const project = { ...data.project, id: projectId, order: projects.length };
+        const importedFolders = data.folders.map(f => ({ ...f, id: folderMap.get(f.id), projectId, parentId: f.parentId == null ? null : folderMap.get(f.parentId) }));
+        const importedDocs = data.documents.map(d => ({ ...d, id: allocateId(), projectId, folderId: d.folderId == null ? null : folderMap.get(d.folderId) }));
+        projects.push(project);
+        folders.push(...importedFolders);
+        documents.push(...importedDocs);
+        await autoSave();
+        updateProjectsList();
+        updateProjectDropdown();
+        updateDocumentsList();
+        showToast(`Imported project “${project.title}”`);
+    } catch (error) {
+        console.error('Project import failed:', error);
+        showToast('Could not import project. Select a valid .poeproject file.');
+    }
+}
+
 function openNewProjectModal() {
     document.getElementById('newProjectModal').style.display = 'flex';
     document.getElementById('newProjectTitle').focus();
@@ -1048,6 +1145,7 @@ function updateProjectsList() {
                     <div class="project-actions">
                         <button class="icon-btn" onclick="openEditProjectModal(${project.id})" title="Edit Project">✏️</button>
                         <button class="icon-btn" onclick="copyProject(${project.id})" title="Copy Project">📋</button>
+                        <button class="icon-btn" onclick="exportSingleProject(${project.id})" title="Export Project" aria-label="Export Project">📤</button>
                         <button class="icon-btn" onclick="viewProjectDocuments(${project.id})" title="View Documents">📄</button>
                         <button class="icon-btn delete-icon" onclick="deleteProject(${project.id})" title="Delete">🗑️</button>
                     </div>
