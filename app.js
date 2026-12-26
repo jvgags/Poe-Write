@@ -922,7 +922,7 @@ async function importSingleProject(input) {
     if (!file) return;
     try {
         const data = JSON.parse((await file.text()).replace(/^\uFEFF/, ''));
-        if (!data || data.format !== 'PoeWriteProject' || data.version !== 1 ||
+        if (!data || !['PoeWriteProject', 'MasterAuthorProject'].includes(data.format) || data.version !== 1 ||
             !data.project || typeof data.project.title !== 'string' ||
             !Array.isArray(data.documents) || !Array.isArray(data.folders)) {
             throw new Error('Invalid project format');
@@ -962,7 +962,19 @@ async function importSingleProject(input) {
         };
         const projectId = allocateId();
         const folderMap = new Map(data.folders.map(f => [f.id, allocateId()]));
-        const project = { ...data.project, id: projectId, order: projects.length };
+        const sourceTitle = String(data.project.title || '').trim();
+        const titleExists = title => projects.some(existing =>
+            String(existing.title || '').trim().toLowerCase() === title.toLowerCase()
+        );
+        let importedTitle = sourceTitle;
+        if (titleExists(importedTitle)) {
+            importedTitle = `${sourceTitle} (Copy)`;
+            let copyNumber = 2;
+            while (titleExists(importedTitle)) {
+                importedTitle = `${sourceTitle} (Copy ${copyNumber++})`;
+            }
+        }
+        const project = { ...data.project, id: projectId, title: importedTitle, order: projects.length };
         const importedFolders = data.folders.map(f => ({ ...f, id: folderMap.get(f.id), projectId, parentId: f.parentId == null ? null : folderMap.get(f.parentId) }));
         const importedDocs = data.documents.map(d => ({ ...d, id: allocateId(), projectId, folderId: d.folderId == null ? null : folderMap.get(d.folderId) }));
         projects.push(project);
@@ -975,7 +987,7 @@ async function importSingleProject(input) {
         showToast(`Imported project “${project.title}”`);
     } catch (error) {
         console.error('Project import failed:', error);
-        showToast('Could not import project. Select a valid .poeproject file.');
+        showToast('Could not import project. Select a valid Poe Write or Master Author project file.');
     }
 }
 
